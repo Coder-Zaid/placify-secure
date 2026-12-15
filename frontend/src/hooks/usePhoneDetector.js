@@ -23,6 +23,7 @@ export function usePhoneDetector({ videoRef, cameraActive, attemptId, assessment
   const isDetectingRef = useRef(false)
   const lastLoggedTimeRef = useRef(0)
   const consecutiveHitsRef = useRef(0)
+  const cooldownUntilRef = useRef(0)
 
   // 1. Dynamically load TensorFlow.js and COCO-SSD scripts ONLY if phone detection is enabled
   useEffect(() => {
@@ -94,16 +95,22 @@ export function usePhoneDetector({ videoRef, cameraActive, attemptId, assessment
         isDetectingRef.current = true
         const predictions = await modelRef.current.detect(video)
 
+        const now = Date.now()
+        if (now < cooldownUntilRef.current) {
+          consecutiveHitsRef.current = 0
+          return
+        }
+
         // Strict cell phone detection:
-        // 1. Must be strictly 'cell phone' (NEVER laptop, mouse, or remote which caused classroom false positives)
-        // 2. High confidence threshold >= 0.70 (ignores shadows, classroom lighting glare, and reflections)
-        // 3. Minimum bounding box size (ignores distant background specks)
+        // 1. Must be strictly 'cell phone'
+        // 2. High confidence threshold >= 0.82 (avoids misclassifying person/laptop behind desk)
+        // 3. Minimum bounding box size and upright/phone-like proportions
         const phonePrediction = predictions.find(p => {
-          if (p.class !== 'cell phone' || p.score < 0.70) return false
+          if (p.class !== 'cell phone' || p.score < 0.82) return false
           const bbox = p.bbox || []
           const width = bbox[2] || 0
           const height = bbox[3] || 0
-          return width >= 30 && height >= 40
+          return width >= 35 && height >= 55 && height > width * 0.8
         })
 
         if (phonePrediction) {
@@ -112,16 +119,17 @@ export function usePhoneDetector({ videoRef, cameraActive, attemptId, assessment
           // Require at least 3 consecutive frames (~1.5s persistent presence) to confirm a phone
           if (consecutiveHitsRef.current >= 3) {
             console.warn('[AI Proctor] Confirmed phone detected:', phonePrediction)
+            consecutiveHitsRef.current = 0
+            cooldownUntilRef.current = now + 10000
             setPhoneDetected(true)
-            setLastDetectionTime(Date.now())
+            setLastDetectionTime(now)
 
             if (clearPhoneTimeout) clearTimeout(clearPhoneTimeout)
             clearPhoneTimeout = setTimeout(() => {
               setPhoneDetected(false)
-            }, 1500)
+            }, 1000)
 
             // Capture evidence snapshot for instructor review (throttled to 1 per 10s)
-            const now = Date.now()
             if (now - lastLoggedTimeRef.current > 10000) {
               lastLoggedTimeRef.current = now
 

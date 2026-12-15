@@ -23,7 +23,7 @@ if current_dir not in sys.path:
     sys.path.insert(0, current_dir)
 
 from database import engine, Base, SessionLocal
-from routes import assessment, auth
+from routes import assessment, auth, oauth
 from cache import response_cache
 from seed import seed_database_if_empty
 
@@ -148,6 +148,7 @@ app.add_middleware(
 # Register routes
 app.include_router(assessment.router)
 app.include_router(auth.router)
+app.include_router(oauth.router)
 
 @app.get("/")
 async def root():

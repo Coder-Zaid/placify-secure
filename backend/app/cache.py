@@ -86,11 +86,15 @@ class ResponseCache:
         if entry and entry["responses"]:
             try:
                 from models import DBStudentAttempt
+                from sqlalchemy.orm.attributes import flag_modified
                 attempt = db_session.query(DBStudentAttempt).filter(
                     DBStudentAttempt.attempt_id == attempt_id
                 ).first()
                 if attempt and attempt.status == "in_progress":
-                    attempt.responses = entry["responses"]
+                    merged = dict(attempt.responses or {})
+                    merged.update(entry["responses"])
+                    attempt.responses = merged
+                    flag_modified(attempt, "responses")
                     db_session.commit()
                     logger.debug(f"[ResponseCache] Force-flushed {attempt_id}")
             except Exception as e:
@@ -134,6 +138,7 @@ class ResponseCache:
         try:
             from database import SessionLocal
             from models import DBStudentAttempt
+            from sqlalchemy.orm.attributes import flag_modified
 
             db = SessionLocal()
             try:
@@ -143,7 +148,10 @@ class ResponseCache:
                         DBStudentAttempt.attempt_id == attempt_id
                     ).first()
                     if attempt and attempt.status == "in_progress":
-                        attempt.responses = entry["responses"]
+                        merged = dict(attempt.responses or {})
+                        merged.update(entry["responses"])
+                        attempt.responses = merged
+                        flag_modified(attempt, "responses")
                         flushed += 1
 
                 if flushed > 0:

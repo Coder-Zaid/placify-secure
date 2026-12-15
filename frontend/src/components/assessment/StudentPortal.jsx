@@ -21,6 +21,9 @@ export default function StudentPortal() {
   const [studentName, setStudentName] = useState('')
   const [studentEmail, setStudentEmail] = useState('')
   const [rollNumber, setRollNumber] = useState('')
+  const [verifiedProvider, setVerifiedProvider] = useState('')
+  const [oauthProviders, setOauthProviders] = useState({ google: false, microsoft: false })
+  const [oauthMessage, setOauthMessage] = useState('')
   const [examStarted, setExamStarted] = useState(false)
   const [examCompleted, setExamCompleted] = useState(false)
   const [examTerminated, setExamTerminated] = useState(false)
@@ -28,6 +31,7 @@ export default function StudentPortal() {
   // Exam execution state
   const [attemptId, setAttemptId] = useState('')
   const [questions, setQuestions] = useState([])
+  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0)
   const [responses, setResponses] = useState({})
   const [timeLeftSeconds, setTimeLeftSeconds] = useState(0)
 
@@ -85,6 +89,40 @@ export default function StudentPortal() {
   const [isFullscreenAllowed, setIsFullscreenAllowed] = useState(false)
   const [browserSupported, setBrowserSupported] = useState(false)
   const [onlineStatus, setOnlineStatus] = useState(navigator.onLine)
+
+  useEffect(() => {
+    axios.get(`${API_BASE}/auth/oauth/providers`)
+      .then((res) => setOauthProviders(res.data || { google: false, microsoft: false }))
+      .catch(() => {})
+
+    const params = new URLSearchParams(window.location.search)
+    const oauthToken = params.get('oauth_token')
+    const oauthErr = params.get('oauth_error')
+    if (oauthToken) {
+      axios.get(`${API_BASE}/auth/oauth/session`, {
+        headers: { Authorization: `Bearer ${oauthToken}` }
+      }).then((res) => {
+        if (res.data?.authenticated) {
+          setStudentName(res.data.name || '')
+          setStudentEmail(res.data.email || '')
+          setVerifiedProvider(res.data.provider || 'sso')
+          window.history.replaceState({}, '', window.location.pathname)
+        }
+      }).catch(() => {
+        setOauthMessage('Unable to verify SSO session. Please enter your credentials or try again.')
+      })
+    } else if (oauthErr) {
+      setOauthMessage(`SSO sign-in failed: ${oauthErr}`)
+    }
+  }, [])
+
+  const handleStudentOAuth = (provider) => {
+    if (!oauthProviders[provider]) {
+      setOauthMessage(`${provider === 'google' ? 'Google' : 'Microsoft'} OAuth is not configured on the backend yet. Set ${provider.toUpperCase()}_CLIENT_ID and ${provider.toUpperCase()}_CLIENT_SECRET in backend/.env.`)
+      return
+    }
+    window.location.href = `${API_BASE}/auth/oauth/${provider}/login?role=student&redirect_path=${encodeURIComponent(window.location.pathname)}`
+  }
 
   useEffect(() => {
     fetchAssessmentInfo()
@@ -770,7 +808,7 @@ export default function StudentPortal() {
             <h3 className="text-sm font-semibold uppercase tracking-wider text-[#0F0F11]">Pre-Exam System Readiness</h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
               <div className={`flex items-center justify-between p-4 rounded-xl col-span-1 md:col-span-2 border transition-all ${
-                extensionInstalled 
+                (extensionInstalled || !assessmentInfo?.security_policy?.detect_extension_removal)
                   ? 'bg-[#FAFAF8] border-green-200' 
                   : checkingExtension 
                     ? 'bg-[#FAFAF8] border-amber-200' 
@@ -778,7 +816,7 @@ export default function StudentPortal() {
               }`}>
                 <div className="flex items-center gap-3">
                   <div className={`w-3 h-3 rounded-full ${
-                    extensionInstalled 
+                    (extensionInstalled || !assessmentInfo?.security_policy?.detect_extension_removal)
                       ? 'bg-green-500 ring-4 ring-green-100' 
                       : checkingExtension 
                         ? 'bg-amber-500 ring-4 ring-amber-100 animate-pulse' 
@@ -789,9 +827,11 @@ export default function StudentPortal() {
                     <div className="text-[11px] text-[#6F6F75] mt-0.5">
                       {extensionInstalled 
                         ? 'Companion browser extension verified & integrity protection active.' 
-                        : checkingExtension 
-                          ? 'Checking browser for Placify Secure extension...' 
-                          : 'Extension not detected. Please install and enable the Proctor-Secure extension to continue.'}
+                        : !assessmentInfo?.security_policy?.detect_extension_removal
+                          ? 'In-browser proctoring active (extension optional for this assessment).'
+                          : checkingExtension 
+                            ? 'Checking browser for Placify Secure extension...' 
+                            : 'Extension not detected. Please install and enable the Proctor-Secure extension to continue.'}
                     </div>
                   </div>
                 </div>
@@ -837,7 +877,7 @@ export default function StudentPortal() {
                     </button>
                   )}
                   <span className={`text-xs font-mono px-2.5 py-1 rounded-md font-semibold border ${
-                    extensionInstalled 
+                    (extensionInstalled || !assessmentInfo?.security_policy?.detect_extension_removal)
                       ? 'text-green-700 bg-green-50 border-green-200' 
                       : checkingExtension 
                         ? 'text-amber-700 bg-amber-50 border-amber-200' 
@@ -845,9 +885,11 @@ export default function StudentPortal() {
                   }`}>
                     {extensionInstalled 
                       ? '✓ Verified' 
-                      : checkingExtension 
-                        ? 'Detecting...' 
-                        : '✕ Not Detected'}
+                      : !assessmentInfo?.security_policy?.detect_extension_removal
+                        ? '✓ In-Browser Active'
+                        : checkingExtension 
+                          ? 'Detecting...' 
+                          : '✕ Not Detected'}
                   </span>
                 </div>
               </div>
@@ -895,7 +937,37 @@ export default function StudentPortal() {
 
           {/* Registration Form */}
           <form onSubmit={handleStartExam} className="space-y-4 pt-4 border-t border-[#0F0F11]/10">
-            <h3 className="text-sm font-semibold uppercase tracking-wider text-[#0F0F11]">Register Credentials</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold uppercase tracking-wider text-[#0F0F11]">Register Credentials</h3>
+              {verifiedProvider ? (
+                <span className="text-[11px] font-mono px-2.5 py-1 rounded-md bg-green-50 text-green-700 border border-green-200 font-semibold">
+                  ✓ Verified via {verifiedProvider === 'google' ? 'Google' : 'Microsoft'}
+                </span>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleStudentOAuth('google')}
+                    className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-[#0F0F11]/15 bg-white hover:bg-[#FAF7F0] text-[#0F0F11] transition-colors cursor-pointer"
+                  >
+                    Sign in with Google
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleStudentOAuth('microsoft')}
+                    className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-[#0F0F11]/15 bg-white hover:bg-[#FAF7F0] text-[#0F0F11] transition-colors cursor-pointer"
+                  >
+                    Sign in with Microsoft
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {oauthMessage && (
+              <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-xl">
+                {oauthMessage}
+              </div>
+            )}
             
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <input
@@ -904,6 +976,7 @@ export default function StudentPortal() {
                 onChange={(e) => setStudentName(e.target.value)}
                 placeholder="Full Name *"
                 className="input-field"
+                readOnly={Boolean(verifiedProvider)}
                 required
               />
               <input
@@ -919,20 +992,21 @@ export default function StudentPortal() {
                 onChange={(e) => setStudentEmail(e.target.value)}
                 placeholder="Student Email Address *"
                 className="input-field"
+                readOnly={Boolean(verifiedProvider)}
                 required
               />
             </div>
 
             <button
               type="submit"
-              disabled={!extensionInstalled || !onlineStatus || !browserSupported || !cameraActive}
+              disabled={(assessmentInfo?.security_policy?.detect_extension_removal === true && !extensionInstalled) || !onlineStatus || !browserSupported || !cameraActive}
               className="btn-primary w-full py-4 flex items-center justify-center gap-2"
             >
               <Play className="w-4 h-4" />
               Launch Secure Exam Session
             </button>
 
-            {!extensionInstalled && (
+            {assessmentInfo?.security_policy?.detect_extension_removal === true && !extensionInstalled && (
               <p className="text-[10px] text-center text-red-500 font-mono">
                 * You must sideload the Placify Secure Extension to bypass integrity locks.
               </p>
@@ -1019,36 +1093,86 @@ export default function StudentPortal() {
         )}
 
         {/* Question Panel */}
-        <div className={`flex flex-col space-y-6 items-center w-full transition-all duration-300 ${
-          phoneDetected ? 'ring-2 ring-red-400/50 rounded-xl' : ''
+        <div className={`flex flex-col space-y-6 items-center w-full transition-all duration-200 ${
+          phoneDetected ? 'ring-2 ring-red-400/50 rounded-xl filter blur-md select-none pointer-events-none' : ''
         }`}>
           
-          {/* Question Workspace Content with Multi-Layer Optical Camera & Rolling-Shutter Protection */}
-          {questions.map((q, qIdx) => (
+          {/* Question Progress Bar */}
+          {questions.length > 0 && (
+            <div className="w-full bg-white border border-[#0F0F11]/5 shadow-sm rounded-xl px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs font-mono font-semibold text-[#0F0F11]">
+                Question {currentQuestionIndex + 1} of {questions.length}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {questions.map((_, idx) => {
+                  const isAnswered = Boolean(responses[idx] && String(responses[idx]).trim())
+                  const isCurrent = idx === currentQuestionIndex
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => setCurrentQuestionIndex(idx)}
+                      className={`w-7 h-7 rounded-lg text-[11px] font-mono font-semibold transition-colors cursor-pointer border ${
+                        isCurrent
+                          ? 'bg-[#0F0F11] text-white border-[#0F0F11]'
+                          : isAnswered
+                            ? 'bg-green-50 text-green-700 border-green-200'
+                            : 'bg-[#FAFAF8] text-[#6F6F75] border-[#0F0F11]/10'
+                      }`}
+                    >
+                      {idx + 1}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Single Question Workspace Content */}
+          {questions[currentQuestionIndex] && (
             <AntiCameraQuestionShield
-              key={qIdx}
-              question={q}
-              qIdx={qIdx}
+              key={currentQuestionIndex}
+              question={questions[currentQuestionIndex]}
+              qIdx={currentQuestionIndex}
               totalQuestions={questions.length}
-              response={responses[qIdx]}
-              onOptionSelect={(val) => handleOptionSelect(qIdx, val)}
-              onTextChange={(val) => handleTextChange(qIdx, val)}
+              response={responses[currentQuestionIndex]}
+              onOptionSelect={(val) => handleOptionSelect(currentQuestionIndex, val)}
+              onTextChange={(val) => handleTextChange(currentQuestionIndex, val)}
               studentName={studentName}
               rollNumber={rollNumber}
               attemptId={attemptId}
             />
-          ))}
+          )}
 
-          {/* Submit Button Section */}
-          <div className="w-full bg-white border border-[#0F0F11]/5 shadow-sm rounded-xl p-6 flex justify-end">
+          {/* Navigation & Submit Controls */}
+          <div className="w-full bg-white border border-[#0F0F11]/5 shadow-sm rounded-xl p-6 flex items-center justify-between gap-4">
             <button
               type="button"
-              onClick={() => setShowSubmitModal(true)}
-              disabled={submitting}
-              className="px-8 py-3 text-sm rounded-lg bg-green-600 text-white hover:bg-green-700 transition-colors font-medium shadow-sm cursor-pointer"
+              onClick={() => setCurrentQuestionIndex((prev) => Math.max(0, prev - 1))}
+              disabled={currentQuestionIndex === 0}
+              className="px-5 py-3 text-sm rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors font-medium cursor-pointer"
             >
-              {submitting ? 'Submitting...' : 'Submit Assessment'}
+              Previous
             </button>
+
+            {currentQuestionIndex < questions.length - 1 ? (
+              <button
+                type="button"
+                onClick={() => setCurrentQuestionIndex((prev) => Math.min(questions.length - 1, prev + 1))}
+                className="px-8 py-3 text-sm rounded-lg bg-[#0F0F11] text-white hover:bg-[#1f1f24] transition-colors font-medium shadow-sm cursor-pointer"
+              >
+                Proceed
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowSubmitModal(true)}
+                disabled={submitting}
+                className="px-8 py-3 text-sm rounded-lg bg-green-600 text-white hover:bg-green-700 transition-colors font-medium shadow-sm cursor-pointer"
+              >
+                {submitting ? 'Submitting...' : 'Submit Assessment'}
+              </button>
+            )}
           </div>
           
         </div>

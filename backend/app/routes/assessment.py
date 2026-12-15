@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 import datetime
 import uuid
 import random
@@ -10,6 +11,7 @@ import json
 
 from database import get_db
 from cache import response_cache
+from auth_utils import require_instructor, require_admin
 from models import (
     DBAssessment, DBStudentAttempt, DBViolationLog,
     CreateAssessmentRequest, UpdateAssessmentRequest,
@@ -263,19 +265,23 @@ ASSESSMENT_TEMPLATES = [
 # ============================================================================
 
 @router.get("/templates")
-async def get_templates():
+async def get_templates(_user: dict = Depends(require_instructor)):
     return {"templates": ASSESSMENT_TEMPLATES}
 
 
 @router.post("/create")
-async def create_assessment(request: CreateAssessmentRequest, db: Session = Depends(get_db)):
+async def create_assessment(
+    request: CreateAssessmentRequest,
+    db: Session = Depends(get_db),
+    user: dict = Depends(require_instructor),
+):
     try:
         security = request.security_policy or SecurityPolicySchema()
         
         assessment = DBAssessment(
             title=request.title,
             description=request.description,
-            created_by=request.created_by or "admin",
+            created_by=user.get("email") or request.created_by or "admin",
             duration_minutes=request.duration_minutes,
             passing_score=request.passing_score,
             max_attempts=request.max_attempts,
@@ -310,7 +316,8 @@ async def list_assessments(
     created_by: str = None,
     role: str = None,
     filter_mine: bool = False,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _user: dict = Depends(require_instructor),
 ):
     try:
         query = db.query(DBAssessment)
@@ -352,7 +359,11 @@ async def list_assessments(
 
 
 @router.get("/{assessment_id}")
-async def get_assessment(assessment_id: int, db: Session = Depends(get_db)):
+async def get_assessment(
+    assessment_id: int,
+    db: Session = Depends(get_db),
+    _user: dict = Depends(require_instructor),
+):
     assessment = db.query(DBAssessment).filter(DBAssessment.id == assessment_id).first()
     if not assessment:
         raise HTTPException(status_code=404, detail="Assessment not found")
@@ -376,7 +387,12 @@ async def get_assessment(assessment_id: int, db: Session = Depends(get_db)):
 
 
 @router.put("/update/{assessment_id}")
-async def update_assessment(assessment_id: int, request: UpdateAssessmentRequest, db: Session = Depends(get_db)):
+async def update_assessment(
+    assessment_id: int,
+    request: UpdateAssessmentRequest,
+    db: Session = Depends(get_db),
+    _user: dict = Depends(require_instructor),
+):
     assessment = db.query(DBAssessment).filter(DBAssessment.id == assessment_id).first()
     if not assessment:
         raise HTTPException(status_code=404, detail="Assessment not found")
@@ -415,7 +431,11 @@ async def update_assessment(assessment_id: int, request: UpdateAssessmentRequest
 
 
 @router.delete("/delete/{assessment_id}")
-async def delete_assessment(assessment_id: int, db: Session = Depends(get_db)):
+async def delete_assessment(
+    assessment_id: int,
+    db: Session = Depends(get_db),
+    _user: dict = Depends(require_instructor),
+):
     assessment = db.query(DBAssessment).filter(DBAssessment.id == assessment_id).first()
     if not assessment:
         raise HTTPException(status_code=404, detail="Assessment not found")
@@ -430,7 +450,11 @@ async def delete_assessment(assessment_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/publish/{assessment_id}")
-async def publish_assessment(assessment_id: int, db: Session = Depends(get_db)):
+async def publish_assessment(
+    assessment_id: int,
+    db: Session = Depends(get_db),
+    _user: dict = Depends(require_instructor),
+):
     assessment = db.query(DBAssessment).filter(DBAssessment.id == assessment_id).first()
     if not assessment:
         raise HTTPException(status_code=404, detail="Assessment not found")
@@ -462,7 +486,11 @@ async def publish_assessment(assessment_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/close/{assessment_id}")
-async def close_assessment(assessment_id: int, db: Session = Depends(get_db)):
+async def close_assessment(
+    assessment_id: int,
+    db: Session = Depends(get_db),
+    _user: dict = Depends(require_instructor),
+):
     assessment = db.query(DBAssessment).filter(DBAssessment.id == assessment_id).first()
     if not assessment:
         raise HTTPException(status_code=404, detail="Assessment not found")
@@ -660,6 +688,7 @@ async def sync_attempt_responses(assessment_id: int, request: SyncResponsesReque
             curr = dict(attempt.responses or {})
             curr.update(request.responses)
             attempt.responses = curr
+            flag_modified(attempt, "responses")
             db.commit()
     except Exception as e:
         db.rollback()
@@ -761,11 +790,12 @@ async def submit_attempt(assessment_id: int, request: SubmitAttemptRequest, db: 
         attempt.end_time = datetime.datetime.utcnow()
         attempt.score = round(percentage, 1) if has_answer_keys else None
         attempt.responses = graded_responses
+        flag_modified(attempt, "responses")
         
         db.commit()
         db.refresh(attempt)
 
-        # Write to persistent attempt backup JSON file on disk
+        # Write to persistent attempt backup JSON file on disk atomically
         try:
             backup_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "attempts_backup.json")
             existing_backups = []
@@ -787,8 +817,10 @@ async def submit_attempt(assessment_id: int, request: SubmitAttemptRequest, db: 
                 "warning_count": attempt.warning_count,
                 "violation_count": attempt.violation_count
             })
-            with open(backup_path, "w", encoding="utf-8") as bf:
+            tmp_backup_path = f"{backup_path}.tmp"
+            with open(tmp_backup_path, "w", encoding="utf-8") as bf:
                 json.dump(existing_backups, bf, indent=2)
+            os.replace(tmp_backup_path, backup_path)
         except Exception as b_err:
             pass
         
@@ -942,7 +974,12 @@ async def log_violation(assessment_id: int, request: ViolationEventRequest, db: 
 
 
 @router.get("/{assessment_id}/violations")
-async def get_violations(assessment_id: int, limit: int = 200, db: Session = Depends(get_db)):
+async def get_violations(
+    assessment_id: int,
+    limit: int = 200,
+    db: Session = Depends(get_db),
+    _user: dict = Depends(require_instructor),
+):
     """
     Optimized violation fetcher:
     Replaces N+1 query loop with a single indexed SQL JOIN.
@@ -983,7 +1020,11 @@ async def get_violations(assessment_id: int, limit: int = 200, db: Session = Dep
 # ============================================================================
 
 @router.get("/{assessment_id}/analytics")
-async def get_analytics(assessment_id: int, db: Session = Depends(get_db)):
+async def get_analytics(
+    assessment_id: int,
+    db: Session = Depends(get_db),
+    _user: dict = Depends(require_instructor),
+):
     """
     Optimized analytics:
     Selects only scalar columns instead of full ORM models with large JSON blobs.
@@ -1061,7 +1102,11 @@ async def get_analytics(assessment_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/{assessment_id}/monitor")
-async def monitor_assessment(assessment_id: int, db: Session = Depends(get_db)):
+async def monitor_assessment(
+    assessment_id: int,
+    db: Session = Depends(get_db),
+    _user: dict = Depends(require_instructor),
+):
     assessment = db.query(DBAssessment).filter(DBAssessment.id == assessment_id).first()
     if not assessment:
         raise HTTPException(status_code=404, detail="Assessment not found")
@@ -1158,7 +1203,11 @@ async def monitor_assessment(assessment_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/{assessment_id}/export-csv")
-async def export_assessment_csv(assessment_id: int, db: Session = Depends(get_db)):
+async def export_assessment_csv(
+    assessment_id: int,
+    db: Session = Depends(get_db),
+    _user: dict = Depends(require_instructor),
+):
     """
     Export all student results with marks, correct answers count,
     mistakes count, and detailed response breakdown in CSV format (like Microsoft Forms).
@@ -1341,7 +1390,10 @@ async def recover_attempt(assessment_id: int, request: RecoverAttemptRequest, db
 
 
 @router.get("/admin/backup-all")
-async def export_full_database_backup(db: Session = Depends(get_db)):
+async def export_full_database_backup(
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_admin),
+):
     """
     Exports a complete JSON snapshot of all assessments and student attempts
     to allow 1-click disaster recovery.
@@ -1389,7 +1441,11 @@ async def export_full_database_backup(db: Session = Depends(get_db)):
 
 
 @router.post("/admin/restore-all")
-async def import_full_database_backup(backup_data: dict, db: Session = Depends(get_db)):
+async def import_full_database_backup(
+    backup_data: dict,
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_admin),
+):
     """
     Restores assessments and attempts from a JSON snapshot.
     """

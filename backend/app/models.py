@@ -34,7 +34,7 @@ class SecurityPolicySchema(BaseModel):
     detect_tab_switch: bool = True
     detect_window_blur: bool = False
     detect_window_minimize: bool = True
-    detect_extension_removal: bool = True
+    detect_extension_removal: bool = False
     detect_phone: bool = False
     max_warnings: int = 4
     grace_period_seconds: int = 3

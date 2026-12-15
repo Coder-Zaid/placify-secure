@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { useNavigate, useLocation, Link } from 'react-router-dom'
 import { Lock, Eye, EyeOff, ArrowRight, ArrowLeft, Mail, User, ShieldCheck, CheckCircle2, Clock } from 'lucide-react'
 import axios from 'axios'
@@ -25,10 +25,55 @@ export default function InstructorLogin() {
   const [error, setError] = useState('')
   const [pendingApprovalMsg, setPendingApprovalMsg] = useState('')
   const [isLoading, setIsLoading] = useState(false)
+  const [oauthProviders, setOauthProviders] = useState({ google: false, microsoft: false })
 
   const navigate = useNavigate()
   const location = useLocation()
   const from = location.state?.from?.pathname || '/assessments'
+
+  useEffect(() => {
+    axios.get(`${API_BASE}/auth/oauth/providers`)
+      .then((res) => setOauthProviders(res.data || { google: false, microsoft: false }))
+      .catch(() => {})
+
+    const params = new URLSearchParams(window.location.search)
+    const oauthToken = params.get('oauth_token')
+    const oauthError = params.get('oauth_error')
+    const oauthEmail = params.get('email')
+
+    if (oauthToken) {
+      axios.get(`${API_BASE}/auth/oauth/session`, {
+        headers: { Authorization: `Bearer ${oauthToken}` }
+      }).then((res) => {
+        if (res.data?.authenticated) {
+          sessionStorage.setItem('placify_instructor_auth', 'true')
+          sessionStorage.setItem('placify_auth_token', oauthToken)
+          localStorage.setItem('placify_instructor_auth', 'true')
+          localStorage.setItem('placify_auth_token', oauthToken)
+          localStorage.setItem('placify_user_role', res.data.role)
+          localStorage.setItem('placify_user_name', res.data.name)
+          localStorage.setItem('placify_user_email', res.data.email)
+          navigate(from, { replace: true })
+        }
+      }).catch(() => {
+        setError('OAuth session verification failed. Please try signing in again.')
+      })
+    } else if (oauthError === 'pending_approval') {
+      setPendingApprovalMsg(
+        `Your account (${oauthEmail || 'faculty'}) has been registered via SSO and is pending Admin approval.`
+      )
+    } else if (oauthError) {
+      setError(`SSO sign-in failed: ${oauthError}`)
+    }
+  }, [from, navigate])
+
+  const handleOAuthLogin = (provider) => {
+    if (!oauthProviders[provider]) {
+      setError(`${provider === 'google' ? 'Google' : 'Microsoft'} OAuth is not configured yet on the backend. Add ${provider.toUpperCase()}_CLIENT_ID and ${provider.toUpperCase()}_CLIENT_SECRET in backend/.env.`)
+      return
+    }
+    window.location.href = `${API_BASE}/auth/oauth/${provider}/login?role=instructor&redirect_path=${encodeURIComponent(from)}`
+  }
 
   const handleLogin = async (e) => {
     e.preventDefault()
@@ -39,27 +84,17 @@ export default function InstructorLogin() {
     const cleanEmail = loginEmail.trim().toLowerCase()
     const cleanPassword = loginPassword.trim()
 
-    // 1. Direct Master Admin check (instant access for admin)
-    if ((cleanEmail === 'admin' || cleanEmail === 'admin@woxsen.edu.in') && (cleanPassword === 'admin123' || cleanPassword === 'admin')) {
-      sessionStorage.setItem('placify_instructor_auth', 'true')
-      localStorage.setItem('placify_instructor_auth', 'true')
-      localStorage.setItem('placify_user_role', 'admin')
-      localStorage.setItem('placify_user_name', 'System Administrator')
-      localStorage.setItem('placify_user_email', 'admin@woxsen.edu.in')
-      setIsLoading(false)
-      navigate(from, { replace: true })
-      return
-    }
-
     try {
       const res = await axios.post(`${API_BASE}/auth/login`, {
         email: cleanEmail,
         password: cleanPassword
       })
 
-      if (res.data.success) {
+      if (res.data.success && res.data.token) {
         sessionStorage.setItem('placify_instructor_auth', 'true')
+        sessionStorage.setItem('placify_auth_token', res.data.token)
         localStorage.setItem('placify_instructor_auth', 'true')
+        localStorage.setItem('placify_auth_token', res.data.token)
         localStorage.setItem('placify_user_role', res.data.role)
         localStorage.setItem('placify_user_name', res.data.name)
         localStorage.setItem('placify_user_email', res.data.email)
@@ -294,6 +329,34 @@ export default function InstructorLogin() {
                 <div><span className="font-bold text-[#0F0F11]">Faculty:</span> Use approved @woxsen email</div>
               </div>
             </form>
+
+            {/* SSO Providers */}
+            <div className="space-y-3 pt-2">
+              <div className="relative flex items-center justify-center">
+                <div className="border-t border-[#0F0F11]/10 w-full" />
+                <span className="bg-white px-3 text-[10px] font-mono uppercase tracking-wider text-[#A8A8AE] shrink-0">
+                  Or continue with SSO
+                </span>
+                <div className="border-t border-[#0F0F11]/10 w-full" />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleOAuthLogin('google')}
+                  className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-[#0F0F11]/15 bg-white hover:bg-[#FAF7F0] text-xs font-semibold text-[#0F0F11] transition-colors cursor-pointer"
+                >
+                  <span>Google</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOAuthLogin('microsoft')}
+                  className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-[#0F0F11]/15 bg-white hover:bg-[#FAF7F0] text-xs font-semibold text-[#0F0F11] transition-colors cursor-pointer"
+                >
+                  <span>Microsoft</span>
+                </button>
+              </div>
+            </div>
           </div>
         )}
 

@@ -21,7 +21,7 @@ const DEFAULT_SECURITY_POLICY = {
   detect_tab_switch: true,
   detect_window_blur: false,
   detect_window_minimize: true,
-  detect_extension_removal: true,
+  detect_extension_removal: false,
   detect_phone: false,
   max_warnings: 4,
   grace_period_seconds: 3
@@ -493,12 +493,17 @@ export default function AssessmentBuilder() {
             <div className="space-y-4">
               {Object.keys(DEFAULT_SECURITY_POLICY).map(key => {
                 if (key === 'max_warnings' || key === 'grace_period_seconds') return null
+                const labelMap = {
+                  detect_phone: 'AI Phone Detection (Camera 1s Blur)',
+                  detect_extension_removal: 'Require Browser Extension'
+                }
                 return (
                   <div key={key} className="flex items-center justify-between py-1">
                     <span className="text-xs font-mono text-[#6F6F75] capitalize">
-                      {key.replace(/_/g, ' ')}
+                      {labelMap[key] || key.replace(/_/g, ' ')}
                     </span>
                     <button
+                      type="button"
                       onClick={() => handlePolicyToggle(key)}
                       data-state={securityPolicy[key] ? "checked" : "unchecked"}
                       className="toggle-switch"

@@ -10,8 +10,9 @@ let activeExamTabs = {};
 // ---------------------------------------------------------------------------
 const ALLOWED_ORIGINS = [
   'localhost:5173', 'localhost:5174', 'localhost:5175', 'localhost:3000',
-  '127.0.0.1:5173', '127.0.0.1:5174',
-  'placify.in', 'placify.app', 'placifysecure.com', 'woxsen.edu.in'
+  '127.0.0.1:5173', '127.0.0.1:5174', '127.0.0.1:5175',
+  'placify.in', 'placify.app', 'placifysecure.com', 'woxsen.edu.in',
+  'vercel.app', 'itsprelude.com'
 ];
 
 function isPlacifyOrigin(url) {
